@@ -3,6 +3,7 @@
 var MIN_VISIBLE_W = 120
 var MIN_VISIBLE_H = 60
 var TITLEBAR_VISIBLE_H = 32
+var HYPRBARS_HEIGHT = 30
 var EDGE_MARGIN = 12
 var MAX_TITLE_LEN = 180
 var MAX_CLASS_LEN = 120
@@ -133,28 +134,55 @@ function overlapDims(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) {
   return { w: ow, h: oh, area: ow * oh }
 }
 
-function isWindowVisibleOnMonitors(wx, wy, ww, wh, rects) {
+function hasExternalTitlebar(client) {
+  if (!client || !client.floating) return false
+  var tags = Array.isArray(client.tags) ? client.tags : []
+  var hasBarTag = false
+  for (var i = 0; i < tags.length; i++) {
+    var t = String(tags[i] || "")
+    if (t === "pip" || t === "pip*" || t === "chromium-based-browser" || t === "chromium-based-browser*")
+      return false
+    if (t === "omarchy-titlebar" || t === "omarchy-titlebar*")
+      hasBarTag = true
+  }
+  return hasBarTag
+}
+
+function titlebarHeightFor(client) {
+  return hasExternalTitlebar(client) ? HYPRBARS_HEIGHT : 0
+}
+
+function isWindowVisibleOnMonitors(wx, wy, ww, wh, rects, titlebarH) {
   if (!rects || rects.length === 0 || !(ww > 0) || !(wh > 0)) return true
 
+  var tbH = finiteNum(titlebarH, 0)
+  if (tbH < 0) tbH = 0
+
+  var frameTop = wy - tbH
   var wx2 = wx + ww
   var wy2 = wy + wh
   var reqW = Math.min(MIN_VISIBLE_W, ww * 0.5)
   var reqH = Math.min(MIN_VISIBLE_H, wh * 0.5)
-  var topY2 = wy + Math.min(TITLEBAR_VISIBLE_H, wh)
+  var grabTop = frameTop
+  var grabBottom = tbH > 0 ? wy : (wy + Math.min(TITLEBAR_VISIBLE_H, wh))
 
   var totalArea = 0
-  var titleReachable = false
+  var titlebarClear = false
 
   for (var i = 0; i < rects.length; i++) {
     var m = rects[i]
     totalArea += overlapDims(wx, wy, wx2, wy2, m.ux1, m.uy1, m.ux2, m.uy2).area
-    var topOv = overlapDims(wx, wy, wx2, topY2, m.ux1, m.uy1, m.ux2, m.uy2)
-    if (topOv.w >= Math.min(80, ww * 0.4) && topOv.h >= Math.min(16, wh * 0.4)) {
-      titleReachable = true
+    // The window's top bar / titlebar must sit strictly below the monitor's reserved
+    // top bar (never bleeding through the top bar) and remain horizontally grabbable.
+    var horizOv = Math.max(0, Math.min(wx2, m.ux2) - Math.max(wx, m.ux1))
+    if (horizOv >= Math.min(80, ww * 0.4)
+      && grabTop >= m.uy1
+      && grabBottom <= m.uy2) {
+      titlebarClear = true
     }
   }
 
-  return titleReachable && totalArea >= (reqW * reqH)
+  return titlebarClear && totalArea >= (reqW * reqH)
 }
 
 function pickTargetMonitor(client, rects) {
@@ -182,13 +210,16 @@ function computeClampForClient(client, rects) {
   var wh = finiteNum(size[1], 0)
   if (!isFinite(wx) || !isFinite(wy) || !(ww > 0 && ww <= MAX_DIM) || !(wh > 0 && wh <= MAX_DIM)) return null
 
-  if (isWindowVisibleOnMonitors(wx, wy, ww, wh, rects)) return null
-
+  var tbH = titlebarHeightFor(client)
   var target = pickTargetMonitor(client, rects)
   if (!target) return null
 
   var maxW = Math.max(200, target.uw - EDGE_MARGIN * 2)
-  var maxH = Math.max(150, target.uh - EDGE_MARGIN * 2)
+  var maxH = Math.max(150, target.uh - tbH - EDGE_MARGIN * 2)
+  var oversized = ww > target.uw || (wh + tbH) > target.uh
+
+  if (!oversized && isWindowVisibleOnMonitors(wx, wy, ww, wh, rects, tbH)) return null
+
   var newW = Math.min(ww, maxW)
   var newH = Math.min(wh, maxH)
   var resized = Math.abs(newW - ww) >= 2 || Math.abs(newH - wh) >= 2
@@ -196,14 +227,14 @@ function computeClampForClient(client, rects) {
   var completelyOutside = true
   for (var i = 0; i < rects.length; i++) {
     var m = rects[i]
-    if (overlapDims(wx, wy, wx + ww, wy + wh, m.x1, m.y1, m.x2, m.y2).area > 0) {
+    if (overlapDims(wx, wy - tbH, wx + ww, wy + wh, m.x1, m.y1, m.x2, m.y2).area > 0) {
       completelyOutside = false
       break
     }
   }
 
   var minX = target.ux1 + EDGE_MARGIN
-  var minY = target.uy1 + EDGE_MARGIN
+  var minY = target.uy1 + tbH + EDGE_MARGIN
   var maxX = Math.max(minX, target.ux2 - newW - EDGE_MARGIN)
   var maxY = Math.max(minY, target.uy2 - newH - EDGE_MARGIN)
 
@@ -211,7 +242,7 @@ function computeClampForClient(client, rects) {
     ? target.ux1 + Math.max(EDGE_MARGIN, (target.uw - newW) * 0.5)
     : Math.min(Math.max(wx, minX), maxX)
   var newY = completelyOutside
-    ? target.uy1 + Math.max(EDGE_MARGIN, (target.uh - newH) * 0.5)
+    ? target.uy1 + tbH + Math.max(EDGE_MARGIN, (target.uh - tbH - newH) * 0.5)
     : Math.min(Math.max(wy, minY), maxY)
 
   return {

@@ -93,6 +93,28 @@ const clampTop = Model.planClamps(monLaptop, [topOff])
 assert.strictEqual(clampTop.length, 1)
 assert.ok(clampTop[0].newAt[1] >= 38)
 
+// Floating window with 30px hyprbars titlebar (omarchy-titlebar*) bleeding into 26px top bar:
+// e.g., at [-400, 13] size [1600, 900] or at [-400, 26] size [1600, 874]
+const hyprbarBleed = {
+  ...chromeClient,
+  address: "0x6",
+  class: "org.omarchy.agent",
+  tags: ["omarchy-titlebar*", "terminal*"],
+  at: [-400, 13],
+  size: [1600, 900]
+}
+const clampBar = Model.planClamps(monLaptop, [hyprbarBleed])
+assert.strictEqual(clampBar.length, 1)
+assert.strictEqual(clampBar[0].resized, true)
+assert.ok(clampBar[0].newAt[0] >= 12)
+assert.ok(clampBar[0].newAt[1] >= 68) // 26 top bar + 30 hyprbars + 12 margin
+assert.ok(clampBar[0].newSize[1] <= 820) // fits below top bar + 30px hyprbars
+
+const hyprbarEdge = { ...hyprbarBleed, address: "0x7", at: [100, 26], size: [800, 500] }
+const clampBarEdge = Model.planClamps(monLaptop, [hyprbarEdge])
+assert.strictEqual(clampBarEdge.length, 1)
+assert.ok(clampBarEdge[0].newAt[1] >= 68)
+
 // Batch builder produces valid hl.dsp commands
 const batch = Model.buildClampBatch(clampOversized)
 assert.ok(batch.includes("hl.dsp.window.resize"))
