@@ -7,6 +7,34 @@ var EDGE_MARGIN = 12
 var MAX_TITLE_LEN = 180
 var MAX_CLASS_LEN = 120
 var MAX_MON_LEN = 64
+var MAX_MONITORS = 16
+var MAX_WORKSPACES = 64
+var MAX_CLIENTS = 256
+var MAX_COORD = 100000
+var MAX_DIM = 32768
+
+function finiteNum(val, fallback) {
+  var n = Number(val)
+  return typeof n === "number" && isFinite(n) ? n : fallback
+}
+
+function validIconName(raw) {
+  var s = String(raw === undefined || raw === null ? "" : raw).trim()
+  if (!s || s.length > MAX_CLASS_LEN) return ""
+  if (s.indexOf("..") >= 0) return ""
+  return /^[a-zA-Z0-9._+-]+$/.test(s) ? s : ""
+}
+
+function safeLocalImageUrl(raw) {
+  var s = String(raw === undefined || raw === null ? "" : raw).trim()
+  if (!s || s.length > 512) return ""
+  var lower = s.toLowerCase()
+  if (lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
+    || lower.indexOf("ftp://") === 0 || lower.indexOf("data:") === 0) {
+    return ""
+  }
+  return s
+}
 
 // Strip control characters, zero-width overrides, and neutralize angle brackets
 // so untrusted window titles/classes are safe even in shared tooltip/sink APIs.
@@ -36,14 +64,14 @@ function validWorkspaceTarget(name) {
 
 function monitorUsableRect(mon) {
   if (!mon || mon.disabled) return null
-  var rawW = Number(mon.width || 0)
-  var rawH = Number(mon.height || 0)
-  if (!(rawW > 0) || !(rawH > 0)) return null
+  var rawW = finiteNum(mon.width, 0)
+  var rawH = finiteNum(mon.height, 0)
+  if (!(rawW > 0 && rawW <= MAX_DIM) || !(rawH > 0 && rawH <= MAX_DIM)) return null
 
-  var scale = Number(mon.scale || 1)
-  if (!(scale > 0)) scale = 1
+  var scale = finiteNum(mon.scale, 1)
+  if (!(scale > 0 && scale <= 16)) scale = 1
 
-  var transform = Math.floor(Number(mon.transform || 0))
+  var transform = Math.floor(finiteNum(mon.transform, 0))
   if (Math.abs(transform) % 2 === 1) {
     var tmp = rawW
     rawW = rawH
@@ -52,14 +80,14 @@ function monitorUsableRect(mon) {
 
   var lw = rawW / scale
   var lh = rawH / scale
-  var x = Number(mon.x || 0)
-  var y = Number(mon.y || 0)
+  var x = Math.max(-MAX_COORD, Math.min(MAX_COORD, finiteNum(mon.x, 0)))
+  var y = Math.max(-MAX_COORD, Math.min(MAX_COORD, finiteNum(mon.y, 0)))
 
   var res = Array.isArray(mon.reserved) ? mon.reserved : [0, 0, 0, 0]
-  var rl = Number(res[0] || 0)
-  var rt = Number(res[1] || 0)
-  var rr = Number(res[2] || 0)
-  var rb = Number(res[3] || 0)
+  var rl = Math.max(0, Math.min(lw * 0.5, finiteNum(res[0], 0)))
+  var rt = Math.max(0, Math.min(lh * 0.5, finiteNum(res[1], 0)))
+  var rr = Math.max(0, Math.min(lw * 0.5, finiteNum(res[2], 0)))
+  var rb = Math.max(0, Math.min(lh * 0.5, finiteNum(res[3], 0)))
 
   var ux1 = x + rl
   var uy1 = y + rt
@@ -67,12 +95,14 @@ function monitorUsableRect(mon) {
   var uy2 = Math.max(uy1 + 100, y + lh - rb)
 
   var activeWs = mon.activeWorkspace || {}
+  var specialWs = mon.specialWorkspace || {}
   return {
     id: mon.id,
     name: sanitizeText(mon.name || "", MAX_MON_LEN),
     focused: Boolean(mon.focused),
     activeWorkspaceId: Number(activeWs.id || 1),
     activeWorkspaceName: sanitizeText(activeWs.name || "1", 40),
+    activeSpecialWorkspace: sanitizeText(specialWs.name || "", 48),
     x1: x,
     y1: y,
     x2: x + lw,
@@ -88,8 +118,9 @@ function monitorUsableRect(mon) {
 
 function activeMonitorRects(monitors) {
   var list = Array.isArray(monitors) ? monitors : []
+  var limit = Math.min(list.length, MAX_MONITORS)
   var out = []
-  for (var i = 0; i < list.length; i++) {
+  for (var i = 0; i < limit; i++) {
     var rect = monitorUsableRect(list[i])
     if (rect) out.push(rect)
   }
@@ -145,11 +176,11 @@ function computeClampForClient(client, rects) {
 
   var at = Array.isArray(client.at) ? client.at : [0, 0]
   var size = Array.isArray(client.size) ? client.size : [0, 0]
-  var wx = Number(at[0] || 0)
-  var wy = Number(at[1] || 0)
-  var ww = Number(size[0] || 0)
-  var wh = Number(size[1] || 0)
-  if (!(ww > 0) || !(wh > 0)) return null
+  var wx = finiteNum(at[0], NaN)
+  var wy = finiteNum(at[1], NaN)
+  var ww = finiteNum(size[0], 0)
+  var wh = finiteNum(size[1], 0)
+  if (!isFinite(wx) || !isFinite(wy) || !(ww > 0 && ww <= MAX_DIM) || !(wh > 0 && wh <= MAX_DIM)) return null
 
   if (isWindowVisibleOnMonitors(wx, wy, ww, wh, rects)) return null
 
@@ -202,9 +233,10 @@ function planClamps(monitors, clients, onlyAddress) {
   var rects = activeMonitorRects(monitors)
   if (rects.length === 0) return []
   var list = Array.isArray(clients) ? clients : []
+  var limit = Math.min(list.length, MAX_CLIENTS)
   var filterAddr = onlyAddress ? validAddress(onlyAddress).toLowerCase() : ""
   var actions = []
-  for (var i = 0; i < list.length; i++) {
+  for (var i = 0; i < limit; i++) {
     var c = list[i]
     if (filterAddr && validAddress(c && c.address).toLowerCase() !== filterAddr) continue
     var fix = computeClampForClient(c, rects)
@@ -216,15 +248,25 @@ function planClamps(monitors, clients, onlyAddress) {
 function buildClampBatch(actions) {
   if (!Array.isArray(actions) || actions.length === 0) return ""
   var cmds = []
-  for (var i = 0; i < actions.length; i++) {
+  var limit = Math.min(actions.length, MAX_CLIENTS)
+  for (var i = 0; i < limit; i++) {
     var a = actions[i]
-    var addr = validAddress(a.address)
+    var addr = validAddress(a && a.address)
     if (!addr) continue
+    var nx = Math.floor(finiteNum(a.newAt && a.newAt[0], NaN))
+    var ny = Math.floor(finiteNum(a.newAt && a.newAt[1], NaN))
+    if (!isFinite(nx) || !isFinite(ny)) continue
+    nx = Math.max(-MAX_COORD, Math.min(MAX_COORD, nx))
+    ny = Math.max(-MAX_COORD, Math.min(MAX_COORD, ny))
     var win = "address:" + addr
     if (a.resized) {
-      cmds.push("dispatch hl.dsp.window.resize({ window = \"" + win + "\", x = " + Math.floor(a.newSize[0]) + ", y = " + Math.floor(a.newSize[1]) + " })")
+      var nw = Math.floor(finiteNum(a.newSize && a.newSize[0], 0))
+      var nh = Math.floor(finiteNum(a.newSize && a.newSize[1], 0))
+      if (nw > 0 && nw <= MAX_DIM && nh > 0 && nh <= MAX_DIM) {
+        cmds.push("dispatch hl.dsp.window.resize({ window = \"" + win + "\", x = " + nw + ", y = " + nh + " })")
+      }
     }
-    cmds.push("dispatch hl.dsp.window.move({ window = \"" + win + "\", x = " + Math.floor(a.newAt[0]) + ", y = " + Math.floor(a.newAt[1]) + " })")
+    cmds.push("dispatch hl.dsp.window.move({ window = \"" + win + "\", x = " + nx + ", y = " + ny + " })")
   }
   return cmds.join(" ; ")
 }
@@ -241,11 +283,13 @@ function buildSnapshot(monitors, workspaces, clients, activeWindow) {
 
   var activeWsId = focusedMon ? focusedMon.activeWorkspaceId : 1
   var activeWsName = focusedMon ? focusedMon.activeWorkspaceName : "1"
+  var activeSpecialWs = focusedMon ? (focusedMon.activeSpecialWorkspace || "") : ""
   var activeAddr = validAddress(activeWindow && activeWindow.address)
 
   var wsMap = {}
   var wsList = Array.isArray(workspaces) ? workspaces : []
-  for (var j = 0; j < wsList.length; j++) {
+  var wsLimit = Math.min(wsList.length, MAX_WORKSPACES)
+  for (var j = 0; j < wsLimit; j++) {
     var ws = wsList[j]
     var name = sanitizeText(ws && ws.name, 48)
     if (!name) continue
@@ -281,9 +325,11 @@ function buildSnapshot(monitors, workspaces, clients, activeWindow) {
   var scratchpadCount = 0
   var minimizedCount = 0
   var qconsoleCount = 0
+  var hiddenCount = 0
 
   var clientList = Array.isArray(clients) ? clients : []
-  for (var k = 0; k < clientList.length; k++) {
+  var clientLimit = Math.min(clientList.length, MAX_CLIENTS)
+  for (var k = 0; k < clientLimit; k++) {
     var c = clientList[k]
     if (!c || !c.mapped) continue
     var addr = validAddress(c.address)
@@ -312,6 +358,7 @@ function buildSnapshot(monitors, workspaces, clients, activeWindow) {
     if (wsName === "special:scratchpad") scratchpadCount++
     else if (wsName === "special:minimized") minimizedCount++
     else if (wsName === "special:qconsole") qconsoleCount++
+    if (wsName === "special:scratchpad" || wsName === "special:minimized" || offscreen) hiddenCount++
     totalWindows++
 
     var cls = sanitizeText(c["class"] || c.initialClass || "", MAX_CLASS_LEN)
@@ -374,6 +421,7 @@ function buildSnapshot(monitors, workspaces, clients, activeWindow) {
   return {
     activeWorkspaceId: activeWsId,
     activeWorkspaceName: activeWsName,
+    activeSpecialWorkspace: activeSpecialWs,
     activeAddress: activeAddr,
     nextWorkspaceId: nextWsId,
     totalWindows: totalWindows,
@@ -381,7 +429,7 @@ function buildSnapshot(monitors, workspaces, clients, activeWindow) {
     scratchpadCount: scratchpadCount,
     minimizedCount: minimizedCount,
     qconsoleCount: qconsoleCount,
-    hiddenCount: scratchpadCount + minimizedCount + offscreenCount,
+    hiddenCount: hiddenCount,
     monitors: rects,
     workspaces: normalWs.concat(specialWs)
   }
@@ -462,6 +510,9 @@ if (typeof module !== "undefined" && module.exports) {
     neutralizeMarkup: neutralizeMarkup,
     validAddress: validAddress,
     validWorkspaceTarget: validWorkspaceTarget,
+    validIconName: validIconName,
+    safeLocalImageUrl: safeLocalImageUrl,
+    finiteNum: finiteNum,
     monitorUsableRect: monitorUsableRect,
     activeMonitorRects: activeMonitorRects,
     isWindowVisibleOnMonitors: isWindowVisibleOnMonitors,

@@ -20,6 +20,7 @@ Item {
   property var snapshot: ({
     activeWorkspaceId: 1,
     activeWorkspaceName: "1",
+    activeSpecialWorkspace: "",
     activeAddress: "",
     nextWorkspaceId: 2,
     totalWindows: 0,
@@ -40,10 +41,13 @@ Item {
   property var _rawClients: []
   property var _rawActive: ({})
   property int _pendingReads: 0
+  property int _readToken: 0
+  property var _slotDone: ({})
   property bool _clampAfterRefresh: false
   property bool _refreshQueued: false
   property bool _clampQueued: false
   property string _onlyClampAddress: ""
+  property string _pendingClampBatch: ""
 
   function refreshSnapshot(alsoClamp, onlyAddress) {
     if (alsoClamp) {
@@ -55,16 +59,43 @@ Item {
       if (alsoClamp) root._clampQueued = true
       return
     }
+    root._readToken++
+    var tok = root._readToken
+    root._slotDone = ({})
+    monProc.token = tok
+    wsProc.token = tok
+    clientsProc.token = tok
+    activeProc.token = tok
     root._pendingReads = 4
+    readWatchdogTimer.restart()
     monProc.running = true
     wsProc.running = true
     clientsProc.running = true
     activeProc.running = true
   }
 
-  function finishRead() {
+  function completeSlot(slot, token) {
+    if (token !== root._readToken || root._pendingReads <= 0) return
+    if (root._slotDone[slot]) return
+    root._slotDone[slot] = true
+    root.finishRead(token)
+  }
+
+  function dispatchClampBatch(batch) {
+    if (!batch || batch.length === 0) return
+    if (clampDispatchProc.running) {
+      root._pendingClampBatch = batch
+      return
+    }
+    clampDispatchProc.command = ["hyprctl", "--batch", batch]
+    clampDispatchProc.running = true
+  }
+
+  function finishRead(token) {
+    if (token !== root._readToken || root._pendingReads <= 0) return
     root._pendingReads--
     if (root._pendingReads > 0) return
+    readWatchdogTimer.stop()
 
     var doClamp = root._clampAfterRefresh
     var onlyAddr = root._onlyClampAddress
@@ -84,11 +115,7 @@ Item {
       var actions = Model.planClamps(root._rawMonitors, root._rawClients, onlyAddr)
       root.lastMovedCount = actions.length
       if (actions.length > 0) {
-        var batch = Model.buildClampBatch(actions)
-        if (batch.length > 0) {
-          clampDispatchProc.command = ["hyprctl", "--batch", batch]
-          clampDispatchProc.running = true
-        }
+        root.dispatchClampBatch(Model.buildClampBatch(actions))
       }
     }
 
@@ -147,57 +174,118 @@ Item {
     onTriggered: root.clampNow("")
   }
 
+  // Safety watchdog so a failed/killed hyprctl child can never deadlock refreshes.
+  Timer {
+    id: readWatchdogTimer
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      if (root._pendingReads > 0) {
+        root._readToken++
+        root._pendingReads = 0
+        root._clampAfterRefresh = false
+        root._onlyClampAddress = ""
+        if (root._refreshQueued) {
+          var nextClamp = root._clampQueued
+          root._refreshQueued = false
+          root._clampQueued = false
+          Qt.callLater(function() { root.refreshSnapshot(nextClamp, "") })
+        }
+      }
+    }
+  }
+
   Process {
     id: monProc
+    property int token: 0
     command: ["hyprctl", "monitors", "-j"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (monProc.token !== root._readToken) return
         try { root._rawMonitors = JSON.parse(text || "[]") } catch (e) { root._rawMonitors = [] }
-        root.finishRead()
+        root.completeSlot("mon", monProc.token)
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0) {
+        var tok = monProc.token
+        Qt.callLater(function() { root.completeSlot("mon", tok) })
       }
     }
   }
 
   Process {
     id: wsProc
+    property int token: 0
     command: ["hyprctl", "workspaces", "-j"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (wsProc.token !== root._readToken) return
         try { root._rawWorkspaces = JSON.parse(text || "[]") } catch (e) { root._rawWorkspaces = [] }
-        root.finishRead()
+        root.completeSlot("ws", wsProc.token)
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0) {
+        var tok = wsProc.token
+        Qt.callLater(function() { root.completeSlot("ws", tok) })
       }
     }
   }
 
   Process {
     id: clientsProc
+    property int token: 0
     command: ["hyprctl", "clients", "-j"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (clientsProc.token !== root._readToken) return
         try { root._rawClients = JSON.parse(text || "[]") } catch (e) { root._rawClients = [] }
-        root.finishRead()
+        root.completeSlot("clients", clientsProc.token)
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0) {
+        var tok = clientsProc.token
+        Qt.callLater(function() { root.completeSlot("clients", tok) })
       }
     }
   }
 
   Process {
     id: activeProc
+    property int token: 0
     command: ["hyprctl", "activewindow", "-j"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (activeProc.token !== root._readToken) return
         try { root._rawActive = JSON.parse(text || "{}") } catch (e) { root._rawActive = ({}) }
-        root.finishRead()
+        root.completeSlot("active", activeProc.token)
+      }
+    }
+    onExited: function(code) {
+      if (code !== 0) {
+        var tok = activeProc.token
+        Qt.callLater(function() { root.completeSlot("active", tok) })
       }
     }
   }
 
   Process {
     id: clampDispatchProc
-    onExited: refreshDebounceTimer.restart()
+    onExited: {
+      if (root._pendingClampBatch.length > 0) {
+        var queued = root._pendingClampBatch
+        root._pendingClampBatch = ""
+        Qt.callLater(function() { root.dispatchClampBatch(queued) })
+      } else {
+        refreshDebounceTimer.restart()
+      }
+    }
   }
 
   Connections {

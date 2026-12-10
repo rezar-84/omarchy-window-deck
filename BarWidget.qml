@@ -24,12 +24,12 @@ BarWidget {
   readonly property int scratchpadCount: Number(snap.scratchpadCount || 0)
   readonly property int minimizedCount: Number(snap.minimizedCount || 0)
   readonly property int offscreenCount: Number(snap.offscreenCount || 0)
-  readonly property int hiddenCount: Math.max(root.previewHiddenCount, scratchpadCount + minimizedCount + offscreenCount)
+  readonly property int hiddenCount: Math.max(root.previewHiddenCount, Number(snap.hiddenCount || 0))
   readonly property bool hasBadge: hiddenCount > 0
 
   visible: hasBadge
   implicitWidth: hasBadge ? button.implicitWidth : 0
-  implicitHeight: barSize
+  implicitHeight: hasBadge ? button.implicitHeight : 0
 
   Translations {
     id: strings

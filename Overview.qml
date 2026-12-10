@@ -71,6 +71,7 @@ Item {
   function open(payloadJson) {
     root.opened = true
     root.filterText = ""
+    searchInput.text = ""
     root.dragWindow = null
     root.hoverDropKey = ""
     root.selectedAddress = ""
@@ -102,26 +103,30 @@ Item {
 
   function iconForWindow(win) {
     if (!win) return ""
-    var cls = String(win.appClass || win.initialClass || "")
-    var entry = cls ? DesktopEntries.heuristicLookup(cls) : null
+    var safeCls = Model.validIconName(win.appClass) || Model.validIconName(win.initialClass)
+    var entry = safeCls ? DesktopEntries.heuristicLookup(safeCls) : null
     var candidates = []
-    if (entry && entry.icon) candidates.push(entry.icon)
-    if (cls) {
-      candidates.push(cls)
-      candidates.push(cls.toLowerCase())
-      if (cls.indexOf("chrome-") === 0) candidates.push("google-chrome")
-      if (cls === "org.omarchy.agent" || cls === "org.omarchy.herdr" || cls === "org.omarchy.terminal")
+    if (entry && entry.icon) {
+      var entryIcon = String(entry.icon)
+      if (Model.validIconName(entryIcon) || (entryIcon.charAt(0) === "/" && entryIcon.indexOf("..") < 0))
+        candidates.push(entryIcon)
+    }
+    if (safeCls) {
+      candidates.push(safeCls)
+      candidates.push(safeCls.toLowerCase())
+      if (safeCls.indexOf("chrome-") === 0) candidates.push("google-chrome")
+      if (safeCls === "org.omarchy.agent" || safeCls === "org.omarchy.herdr" || safeCls === "org.omarchy.terminal")
         candidates.push("utilities-terminal")
     }
     if (root.shell && root.shell.appLibrary && typeof root.shell.appLibrary.iconSource === "function") {
-      var resolved = root.shell.appLibrary.iconSource(candidates)
-      if (resolved && String(resolved).length > 0) return resolved
+      var resolved = Model.safeLocalImageUrl(root.shell.appLibrary.iconSource(candidates))
+      if (resolved.length > 0) return resolved
     }
     for (var i = 0; i < candidates.length; i++) {
-      var p = Quickshell.iconPath(candidates[i], true)
-      if (p && p.length > 0) return p
+      var p = Model.safeLocalImageUrl(Quickshell.iconPath(candidates[i], true))
+      if (p.length > 0) return p
     }
-    return Quickshell.iconPath("application-x-executable", true)
+    return Model.safeLocalImageUrl(Quickshell.iconPath("application-x-executable", true))
   }
 
   function rebuildFiltered() {
@@ -185,7 +190,8 @@ Item {
     if (!ws) return
     if (ws.special) {
       var specialName = String(ws.name || "").replace(/^special:/, "")
-      if (/^[a-zA-Z0-9_-]{1,32}$/.test(specialName))
+      var alreadyOpen = String((root.snapshot && root.snapshot.activeSpecialWorkspace) || "") === String(ws.name || "")
+      if (!alreadyOpen && /^[a-zA-Z0-9_-]{1,32}$/.test(specialName))
         Hyprland.dispatch("hl.dsp.workspace.toggle_special(\"" + specialName + "\")")
     } else if (ws.id > 0) {
       Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + Math.floor(ws.id) + "\" })")
@@ -198,21 +204,33 @@ Item {
     var addr = Model.validAddress(win.address)
     if (!addr) return
     var target = "window = \"address:" + addr + "\""
+    var openSpecial = String((root.snapshot && root.snapshot.activeSpecialWorkspace) || "")
 
     if (win.minimized) {
       Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + root.activeNormalWorkspaceId() + "\", " + target + " })")
+      if (openSpecial.indexOf("special:") === 0) {
+        var hideMinSpec = openSpecial.replace(/^special:/, "")
+        if (/^[a-zA-Z0-9_-]{1,32}$/.test(hideMinSpec))
+          Hyprland.dispatch("hl.dsp.workspace.toggle_special(\"" + hideMinSpec + "\")")
+      }
     } else if (win.special) {
       var sname = String(win.workspace || "").replace(/^special:/, "")
-      if (/^[a-zA-Z0-9_-]{1,32}$/.test(sname))
+      var alreadyOpen = openSpecial === String(win.workspace || "")
+      if (!alreadyOpen && /^[a-zA-Z0-9_-]{1,32}$/.test(sname))
         Hyprland.dispatch("hl.dsp.workspace.toggle_special(\"" + sname + "\")")
     } else if (win.workspaceId > 0) {
+      if (openSpecial.indexOf("special:") === 0) {
+        var hideSpec = openSpecial.replace(/^special:/, "")
+        if (/^[a-zA-Z0-9_-]{1,32}$/.test(hideSpec))
+          Hyprland.dispatch("hl.dsp.workspace.toggle_special(\"" + hideSpec + "\")")
+      }
       Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + Math.floor(win.workspaceId) + "\" })")
     }
 
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
     Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
 
-    if (win.offscreen && root.activeService && typeof root.activeService.clampNow === "function")
+    if ((win.offscreen || win.floating) && root.activeService && typeof root.activeService.clampNow === "function")
       root.activeService.clampNow(addr)
 
     root.close()
@@ -224,7 +242,10 @@ Item {
     if (!addr) return
     var wsId = root.activeNormalWorkspaceId()
     Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + wsId + "\", follow = false, window = \"address:" + addr + "\" })")
-    if (root.activeService) root.activeService.requestRefresh()
+    if (root.activeService) {
+      if (win.floating || win.offscreen) root.activeService.clampNow(addr)
+      else root.activeService.requestRefresh()
+    }
   }
 
   function closeWindow(win) {
@@ -309,10 +330,20 @@ Item {
     root.dropZones = next
   }
 
+  function unregisterDropZone(key, expectedItem) {
+    if (root.dropZones[key] !== expectedItem) return
+    var next = Object.assign({}, root.dropZones)
+    delete next[key]
+    root.dropZones = next
+  }
+
   function hitTestDropZone(cardX, cardY) {
     var keys = Object.keys(root.dropZones)
+    // Always test fixed bottom action drop zones first so scrolled workspace cards
+    // clipped behind the footer cannot intercept drops.
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i]
+      if (k.indexOf("action:") !== 0) continue
       var zone = root.dropZones[k]
       if (!zone || !zone.visible) continue
       var pt = card.mapToItem(zone, cardX, cardY)
@@ -320,10 +351,43 @@ Item {
         return k
       }
     }
+
+    // Only hit-test workspace cards when the pointer is inside boardFlick's viewport.
+    var flickPt = card.mapToItem(boardFlick, cardX, cardY)
+    if (flickPt.x < 0 || flickPt.y < 0 || flickPt.x > boardFlick.width || flickPt.y > boardFlick.height)
+      return ""
+
+    for (var j = 0; j < keys.length; j++) {
+      var wk = keys[j]
+      if (wk.indexOf("ws:") !== 0) continue
+      var wzone = root.dropZones[wk]
+      if (!wzone || !wzone.visible) continue
+      var wpt = card.mapToItem(wzone, cardX, cardY)
+      if (wpt.x >= 0 && wpt.y >= 0 && wpt.x <= wzone.width && wpt.y <= wzone.height) {
+        return wk
+      }
+    }
     return ""
   }
 
-  onFilterTextChanged: rebuildFiltered()
+  function ensureRowVisible(rowItem) {
+    if (!rowItem || !boardFlick || boardFlick.contentHeight <= boardFlick.height) return
+    var pt = rowItem.mapToItem(boardFlick.contentItem, 0, 0)
+    var topY = pt.y
+    var botY = pt.y + rowItem.height
+    var pad = Style.space(16)
+    var maxY = Math.max(0, boardFlick.contentHeight - boardFlick.height)
+    if (topY - pad < boardFlick.contentY) {
+      boardFlick.contentY = Math.max(0, topY - pad)
+    } else if (botY + pad > boardFlick.contentY + boardFlick.height) {
+      boardFlick.contentY = Math.min(maxY, botY + pad - boardFlick.height)
+    }
+  }
+
+  onFilterTextChanged: {
+    if (searchInput.text !== root.filterText) searchInput.text = root.filterText
+    rebuildFiltered()
+  }
   onSnapshotChanged: if (root.opened) rebuildFiltered()
 
   OverlayWindow {
@@ -511,6 +575,7 @@ Item {
             id: boardFlick
             anchors.fill: parent
             clip: true
+            interactive: root.dragWindow === null
             contentWidth: width
             contentHeight: wsGrid.implicitHeight + Style.space(8)
             boundsBehavior: Flickable.StopAtBounds
@@ -547,7 +612,7 @@ Item {
                   border.width: isDropTarget ? 2 : 1
 
                   Component.onCompleted: root.registerDropZone(dropKey, wsCard)
-                  Component.onDestruction: root.registerDropZone(dropKey, null)
+                  Component.onDestruction: root.unregisterDropZone(dropKey, wsCard)
 
                   Column {
                     id: wsCol
@@ -658,6 +723,7 @@ Item {
                         required property var modelData
                         readonly property bool isSelected: root.selectedAddress === modelData.address
                         readonly property bool isBeingDragged: root.dragWindow !== null && root.dragWindow.address === modelData.address
+                        onIsSelectedChanged: if (isSelected && root.opened) root.ensureRowVisible(winRow)
 
                         width: wsCol.width
                         height: Style.space(48)
@@ -675,6 +741,7 @@ Item {
                           id: winMouse
                           anchors.fill: parent
                           hoverEnabled: true
+                          preventStealing: dragging
                           acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                           cursorShape: root.dragWindow ? Qt.ClosedHandCursor : Qt.PointingHandCursor
 
@@ -817,9 +884,9 @@ Item {
                             spacing: Style.space(2)
                             opacity: (winRow.isSelected || winMouse.containsMouse || popBtnMouse.containsMouse || floatBtnMouse.containsMouse || minBtnMouse.containsMouse || closeBtnMouse.containsMouse) ? 1.0 : 0.45
 
-                            // Pop out to active normal workspace (for special workspaces)
+                            // Pop out to active normal workspace (for Scratchpad / QConsole; Minimized uses Restore)
                             Rectangle {
-                              visible: winRow.modelData.special
+                              visible: winRow.modelData.special && !winRow.modelData.minimized
                               width: Style.space(24)
                               height: Style.space(24)
                               radius: 4
@@ -938,7 +1005,7 @@ Item {
             border.width: activeHover ? 2 : 1
 
             Component.onCompleted: root.registerDropZone("action:new", dropNewWs)
-            Component.onDestruction: root.registerDropZone("action:new", null)
+            Component.onDestruction: root.unregisterDropZone("action:new", dropNewWs)
 
             PlainText {
               id: newWsLabel
@@ -971,7 +1038,7 @@ Item {
             border.width: activeHover ? 2 : 1
 
             Component.onCompleted: root.registerDropZone("action:minimized", dropMin)
-            Component.onDestruction: root.registerDropZone("action:minimized", null)
+            Component.onDestruction: root.unregisterDropZone("action:minimized", dropMin)
 
             PlainText {
               id: minDropLbl
@@ -993,7 +1060,7 @@ Item {
             border.width: activeHover ? 2 : 1
 
             Component.onCompleted: root.registerDropZone("action:scratchpad", dropScratch)
-            Component.onDestruction: root.registerDropZone("action:scratchpad", null)
+            Component.onDestruction: root.unregisterDropZone("action:scratchpad", dropScratch)
 
             PlainText {
               id: scratchDropLbl
@@ -1016,7 +1083,7 @@ Item {
             border.width: activeHover ? 2 : 1
 
             Component.onCompleted: root.registerDropZone("action:qconsole", dropQConsole)
-            Component.onDestruction: root.registerDropZone("action:qconsole", null)
+            Component.onDestruction: root.unregisterDropZone("action:qconsole", dropQConsole)
 
             PlainText {
               id: qcDropLbl
@@ -1039,7 +1106,7 @@ Item {
             border.width: activeHover ? 2 : 1
 
             Component.onCompleted: root.registerDropZone("action:close", dropClose)
-            Component.onDestruction: root.registerDropZone("action:close", null)
+            Component.onDestruction: root.unregisterDropZone("action:close", dropClose)
 
             PlainText {
               id: closeDropLbl

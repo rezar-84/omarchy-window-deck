@@ -118,6 +118,16 @@ assert.strictEqual(snap.minimizedCount, 1)
 assert.strictEqual(snap.offscreenCount, 1)
 assert.strictEqual(snap.hiddenCount, 3)
 assert.strictEqual(snap.nextWorkspaceId, 3)
+assert.strictEqual(snap.activeSpecialWorkspace, "")
+
+// Special workspace open state + unique hiddenCount deduplication (scratchpad + offscreen = 1, not 2)
+const monWithScratch = [{ ...monLaptop[0], specialWorkspace: { name: "special:scratchpad" } }]
+const offscreenScratch = { ...chromeClient, address: "0x13", workspace: { name: "special:scratchpad", type: "special" } }
+const snapDedup = Model.buildSnapshot(monWithScratch, workspaces, [offscreenScratch], { address: "0x13" })
+assert.strictEqual(snapDedup.activeSpecialWorkspace, "special:scratchpad")
+assert.strictEqual(snapDedup.scratchpadCount, 1)
+assert.strictEqual(snapDedup.offscreenCount, 1)
+assert.strictEqual(snapDedup.hiddenCount, 1)
 
 // Whitespace-only query does not enter filtered state
 const wsBlank = Model.filterWorkspaces(snap, "   ")
@@ -133,7 +143,26 @@ assert.strictEqual(wsSearch.flatWindows[0].address, "0x12")
 const nextColAddr = Model.stepWorkspaceColumn(wsBlank.workspaces, "0x10", 1)
 assert.notStrictEqual(nextColAddr, "0x10")
 
-// 5. Verify all QML files use PlainText (no raw AutoText sinks)
+// 5. Icon name & local image URL hardening (block path traversal & remote tracker URLs)
+assert.strictEqual(Model.validIconName("google-chrome"), "google-chrome")
+assert.strictEqual(Model.validIconName("org.omarchy.agent"), "org.omarchy.agent")
+assert.strictEqual(Model.validIconName("/etc/passwd"), "")
+assert.strictEqual(Model.validIconName("../../secret.png"), "")
+assert.strictEqual(Model.validIconName("https://evil.invalid/pixel.png"), "")
+assert.strictEqual(Model.validIconName("file:///home/user/a.png"), "")
+
+assert.strictEqual(Model.safeLocalImageUrl("file:///usr/share/icons/app.png"), "file:///usr/share/icons/app.png")
+assert.strictEqual(Model.safeLocalImageUrl("image://icon/google-chrome"), "image://icon/google-chrome")
+assert.strictEqual(Model.safeLocalImageUrl("https://evil.invalid/tracker.png"), "")
+assert.strictEqual(Model.safeLocalImageUrl("http://evil.invalid/tracker.png"), "")
+assert.strictEqual(Model.safeLocalImageUrl("data:image/svg+xml,<svg/>"), "")
+
+// 6. Non-finite coordinates / dimensions cannot produce invalid Hyprland dispatchers
+const badGeom = { ...chromeClient, address: "0x99", at: [Infinity, NaN], size: [800, 600] }
+assert.strictEqual(Model.planClamps(monLaptop, [badGeom]).length, 0)
+assert.strictEqual(Model.buildClampBatch([{ address: "0x99", newAt: [Infinity, 10], resized: false }]), "")
+
+// 7. Verify all QML files use PlainText (no raw AutoText sinks)
 const pluginDir = path.resolve(__dirname, "..")
 for (const qmlFile of ["Overview.qml", "BarWidget.qml", "Service.qml"]) {
   const src = fs.readFileSync(path.join(pluginDir, qmlFile), "utf8")
