@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "com.codazzel.window-deck",
+  "name": "Window Deck",
+  "version": "1.0.0",
+  "author": "Reza Rezaei — Codazzel (codazzel.com)",
+  "license": "MIT",
+  "homepage": "https://codazzel.com",
+  "description": "Launcher-style window and workspace manager with drag-and-drop, scratchpad administration, auto-hiding bar badge, and automatic off-screen floating window recovery across single and multi-monitor layouts",
+  "kinds": [
+    "service",
+    "overlay",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Service.qml",
+    "overlay": "Overview.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Window Deck",
+    "description": "Auto-hiding badge showing parked scratchpad, minimized, or off-screen windows; click to open Window Deck",
+    "category": "Workspace",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}
