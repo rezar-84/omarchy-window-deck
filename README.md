@@ -78,7 +78,7 @@ o.rebind("SUPER + ALT + S", "Stash / pop out of scratchpad", function()
   if not win then return end
   if win.workspace and win.workspace.name == "special:scratchpad" then
     local mon = hl.get_active_monitor()
-    local target = (mon and mon.active_workspace and mon.active_workspace.id > 0)
+    local target = (mon and mon.active_workspace and mon.active_workspace.id and mon.active_workspace.id > 0)
       and tostring(mon.active_workspace.id) or "1"
     hl.dispatch(hl.dsp.window.move({ workspace = target, follow = false, window = "address:" .. win.address }))
     hl.dispatch(hl.dsp.workspace.toggle_special("scratchpad"))

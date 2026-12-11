@@ -294,10 +294,10 @@ function buildClampBatch(actions) {
       var nw = Math.floor(finiteNum(a.newSize && a.newSize[0], 0))
       var nh = Math.floor(finiteNum(a.newSize && a.newSize[1], 0))
       if (nw > 0 && nw <= MAX_DIM && nh > 0 && nh <= MAX_DIM) {
-        cmds.push("dispatch hl.dsp.window.resize({ window = \"" + win + "\", x = " + nw + ", y = " + nh + " })")
+        cmds.push("dispatch hl.dsp.window.resize({ window = \"" + win + "\", x = " + nw + ", y = " + nh + ", relative = false })")
       }
     }
-    cmds.push("dispatch hl.dsp.window.move({ window = \"" + win + "\", x = " + nx + ", y = " + ny + " })")
+    cmds.push("dispatch hl.dsp.window.move({ window = \"" + win + "\", x = " + nx + ", y = " + ny + ", relative = false })")
   }
   return cmds.join(" ; ")
 }

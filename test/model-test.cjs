@@ -115,10 +115,11 @@ const clampBarEdge = Model.planClamps(monLaptop, [hyprbarEdge])
 assert.strictEqual(clampBarEdge.length, 1)
 assert.ok(clampBarEdge[0].newAt[1] >= 68)
 
-// Batch builder produces valid hl.dsp commands
+// Batch builder produces valid hl.dsp commands with explicit absolute positioning
 const batch = Model.buildClampBatch(clampOversized)
 assert.ok(batch.includes("hl.dsp.window.resize"))
 assert.ok(batch.includes("hl.dsp.window.move"))
+assert.ok(batch.includes("relative = false"))
 
 // 4. Snapshot building, special workspace counts, search & whitespace handling
 const workspaces = [
